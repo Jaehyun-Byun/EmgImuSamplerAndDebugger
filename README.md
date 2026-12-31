@@ -19,7 +19,7 @@ To use them together, for example to compare muscle activity with the movement a
 
 ## What the packets tell you
 
-Every 20 ms the board sends one packet with the samples and the state of the sampling. The viewer uses it to show where a problem is:
+A board running this firmware sends one packet every 20 ms, with the samples and the state of the sampling. The viewer uses it to show where a problem is:
 
 | In the packet | Problem it reveals | Shown as | Check first |
 |---|---|---|---|
