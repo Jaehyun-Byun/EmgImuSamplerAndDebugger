@@ -1,12 +1,12 @@
 # EmgImuSamplerAndDebugger
 
-**Sample mixed-rate sensors on time over Wi-Fi or USB, and see on your PC what went wrong.**
+**Sample multi-rate sensors (1 kHz EMG, 100 Hz IMU, FSR...) on time over Wi-Fi or USB, and see on your PC what went wrong.**
 
 This open-source ESP32 (Arduino) library was made for EMG and IMU sensors, and works with any sensor your ESP32 can read. [한국어](README.ko.md)
 
 ![PC viewer in demo mode](docs/viewer.png)
 
-## Sensors with different rates, on one timeline
+## Multi-rate sensors on one timeline
 
 Each signal changes at its own speed, so each sensor needs its own sampling rate.
 
