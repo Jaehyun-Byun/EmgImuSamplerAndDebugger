@@ -1,6 +1,6 @@
 # EmgImuSamplerAndDebugger
 
-**Wi-Fi 또는 USB를 통해 샘플링 주파수가 서로 다른 센서(EMG 1 kHz, IMU 100 Hz, FSR 등)의 데이터를 제때 샘플링하고, 무엇이 잘못되었는지 PC에서 확인하세요.**
+**Wi-Fi 또는 USB를 통해 샘플링 주파수가 서로 다른 센서(EMG 1 kHz, IMU 100 Hz, FSR 등)의 데이터를 제때 샘플링하고, 무엇이 잘못되고 있는지도 PC에서 확인하세요.**
 
 이 오픈소스 ESP32(아두이노) 라이브러리는 EMG와 IMU 센서용으로 만들었으며, ESP32로 읽을 수 있는 센서라면 모두 쓸 수 있습니다. [English](README.md)
 
