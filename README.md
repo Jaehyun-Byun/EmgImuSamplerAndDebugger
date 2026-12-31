@@ -1,30 +1,49 @@
 # EmgImuSamplerAndDebugger
 
-**Sample mixed-rate sensors on time, and see what went wrong, over Wi-Fi or USB.**
+**Sample mixed-rate sensors on time over Wi-Fi or USB, and see on your PC what went wrong.**
 
-An ESP32 (Arduino) library with a PC viewer. Made for EMG and IMU, works with any sensor. [한국어](README.ko.md)
+This open-source ESP32 (Arduino) library was made for EMG and IMU sensors, and works with any sensor your ESP32 can read. [한국어](README.ko.md)
 
-![The viewer with a made-up board: graphs with gaps where packets were lost](docs/viewer.png)
+![PC viewer in demo mode](docs/viewer.png)
 
-*The viewer in demo mode. The signals are made up.*
+## Sensors with different rates, on one timeline
 
-## Why
+Each signal changes at its own speed, so each sensor needs its own sampling rate.
 
-Reading a slow sensor takes time. An IMU read can take longer than the 1 ms between two EMG samples, so the EMG sample comes late, and the graph does not show it. This library
+| Sensor | Signal | Rate | Interval |
+|---|---|---|---|
+| EMG | electrical activity of a muscle | 1000 Hz | 1 ms |
+| FSR | pressure | 100 Hz | 10 ms |
+| IMU | acceleration and rotation | 100 Hz | 10 ms |
 
-- **keeps fast sensors on time.** It measures how long each sensor takes to read and spreads the slow ones over different ticks.
-- **tells you when something went wrong, and where.** Late, skipped, unreadable and lost samples are counted and sent along with the data.
-- **needs no change on the PC when you change sensors.** The board describes its own sensors.
+To use them together, for example to compare muscle activity with the movement at that moment, every sample needs a place on the same timeline. But reading a slow sensor takes time, and if the reads pile up, the next EMG sample is late.
 
-## Quick start
+This library measures how long each sensor takes to read and spreads the slow ones over different 1 ms ticks, for example:
 
-Try the viewer without a board (needs [uv](https://docs.astral.sh/uv/)):
+| Tick | 0 | 1 | 2 | 3 to 9 |
+|---|---|---|---|---|
+| Read | EMG, IMU | EMG, FSR 1-2 | EMG, FSR 3-4 | EMG |
 
-```bash
-uvx --from "git+https://github.com/Jaehyun-Byun/EmgImuSamplerAndDebugger#subdirectory=pc" emg-imu-debugger --demo
-```
+## What the packets tell you
 
-On the board: download this repository as a ZIP, then in the Arduino IDE choose *Sketch > Include Library > Add .ZIP Library*.
+Every 20 ms the board sends one packet with the samples and the state of the sampling. The viewer uses it to show where a problem is:
+
+| In the packet | Problem it reveals | Shown as | Check first |
+|---|---|---|---|
+| read result of every sample | a sensor does not answer | *cannot be read* | wiring, power |
+| late count | samples taken more than 0.4 ms late | Late | a sensor that is slow to read |
+| skipped count | samples missed, the board was busy for over 5 ms | Skipped | a sensor that is reconnecting |
+| dropped and unsent counts | the board cannot send fast enough | Dropped, Unsent | baud rate, Wi-Fi signal |
+| sequence number | packets lost on the way | Lost | Wi-Fi signal, cable |
+| check value (CRC) | packets damaged on the way | Damaged | cable, baud rate |
+
+The board also sends the names, rates and channels of its sensors, so the PC program needs no change when you change sensors. Format: [docs/packet-format.md](docs/packet-format.md)
+
+## How to use
+
+**1. Install.** Download this repository as a ZIP. In the Arduino IDE: *Sketch > Include Library > Add .ZIP Library*. On the PC, install [uv](https://docs.astral.sh/uv/).
+
+**2. Upload a sketch.** Add one line per sensor. To remove a sensor, delete its line.
 
 ```cpp
 #include <EmgImuSamplerAndDebugger.h>
@@ -38,8 +57,8 @@ PacketSender sender(sampler, usb);
 
 void setup() {
   Serial.begin(921600);
-  sampler.add("EMG", emg, 1000);   // name, sensor, reads per second
-  sampler.add("IMU", imu, 100);    // to remove a sensor, delete its line
+  sampler.add("EMG", emg, 1000);   // name, sensor, rate in Hz
+  sampler.add("IMU", imu, 100);
   if (!sampler.start()) Serial.println(sampler.error());
 }
 
@@ -49,11 +68,25 @@ void loop() {
 }
 ```
 
-Then run the same command with `--usb` instead of `--demo`. For Wi-Fi see the `WifiDebug` example, and run the command without options.
+**3. Open the viewer.** It shows live graphs and the problems above, and **Record CSV** saves one file per sensor.
 
-## Add your own sensor
+```bash
+uvx --from "git+https://github.com/Jaehyun-Byun/EmgImuSamplerAndDebugger#subdirectory=pc" emg-imu-debugger --usb
+```
 
-Write two functions: prepare and read.
+Without a board, use `--demo` instead of `--usb`. All options: `--help`.
+
+**Use Wi-Fi.** Replace the USB lines, and start the viewer without `--usb`. The PC and the board find each other on the same network.
+
+```cpp
+#include <WifiLink.h>
+WifiLink     wifi;
+PacketSender sender(sampler, wifi);
+// in setup():
+wifi.begin("network name", "password");
+```
+
+**Add another kind of sensor.** Write two functions, then `add()` it like the others.
 
 ```cpp
 class ChipTemperature : public SampledSensor {
@@ -67,35 +100,18 @@ class ChipTemperature : public SampledSensor {
 };
 ```
 
-## What the viewer shows
+**Settings**
 
-| Counter | Meaning | Look at |
-|---|---|---|
-| Lost | sent by the board, never arrived | Wi-Fi signal, cable |
-| Damaged | arrived with a wrong check value, thrown away | cable, baud rate |
-| Late | taken more than 0.4 ms late | a sensor that is slow to read |
-| Skipped | not taken, the board was busy for more than 5 ms | a sensor that is reconnecting |
-| Dropped | thrown away on the board, sending was too slow | baud rate, Wi-Fi signal |
-| Unsent | the board failed to send | Wi-Fi signal |
+| Setting | Where |
+|---|---|
+| USB speed | `Serial.begin(921600)` and `--baud 921600`, the same on both sides |
+| IMU bus speed (default 400 kHz) | `Mpu6050Sensor imu(19, 23, 100000)` |
+| Reads thrown away after switching pins (default 1) | `AnalogPins emg({39, 36}, 0)` |
+| Number of the board, when you use several | `PacketSender sender(sampler, wifi, 2)` |
+| Frames kept while sending is slow (default 16, 0.32 s) | `EmgImuSamplerAndDebugger::Options o; o.bufferFrames = 32; sampler.start(o);` |
 
-**Record CSV** writes one file per sensor plus `status.csv` with the counters. Samples that could not be read have `ok` = 0 and empty cells. Lost packets leave a gap in `time_ms`.
+**Good to know**
 
-Without a browser: `emg-imu-debugger --usb --no-browser --record --seconds 10`. All options: `--help`.
-
-To use the samples on the board, or in your own PC program, see the `CustomSensor` example and [docs/packet-format.md](docs/packet-format.md).
-
-## Limits
-
-- Dual-core ESP32 only. One core does nothing but sampling.
-- The fastest sensor can run at 1 to 1000 Hz. The other rates must divide it (1000 and 100 work, 1000 and 300 do not).
-- At most 8 sensors, 128 values per frame. One sensor is read within one tick, so split a sensor with many pins in two.
-- Samples can still be lost. The library reduces that and tells you when it happens.
-- Wi-Fi packets are not encrypted, and any computer on the same network can ask for them.
-- **Not yet tested on a real board.** So far: the examples compile for the ESP32, and the unchanged library code passes its tests on a PC with an imitated clock and imitated sensors.
-
-## Tests
-
-```bash
-uv run --no-project --with ziglang python test/run.py              # library code and packets
-cd pc && uv run python -m unittest discover tests                  # PC program
-```
+- Needs a dual-core ESP32. The fastest sensor runs at up to 1000 Hz, and the other rates must divide its rate (100 works, 300 does not).
+- With Wi-Fi on, analog sensors work only on pins 32 to 39. Packets are not encrypted, so use a network you trust.
+- Not yet tested on a real board. The examples compile, and the library passes its tests on a PC with an imitated board.
