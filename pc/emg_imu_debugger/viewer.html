@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMG IMU debugger</title>
+<style>
+  :root { color-scheme: light; --surface: #fff; --line: #e6e6e6; --ink: #191919; --sub: #666; --data: #257de0; --bad: #c62828; --good: #1b7f2a; }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --surface: #191919; --line: #333; --ink: #efefef; --sub: #9c9c9c; --data: #338ced; --bad: #ff8a80; --good: #7bd88a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; padding: 16px 20px; max-width: 1400px; background: var(--surface); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+  h1 { font-size: 16px; margin: 0 12px 0 0; }
+  select, button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button[aria-pressed=true] { border-color: var(--ink); font-weight: 600; }
+  #folder { color: var(--sub); overflow-wrap: anywhere; }
+  #advice { margin: 12px 0; padding: 0; list-style: none; font-weight: 600; }
+  #advice .bad { color: var(--bad); } #advice .good { color: var(--good); }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; margin-bottom: 12px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 3px 18px 3px 0; text-align: right; font-weight: 400; white-space: nowrap; }
+  th { color: var(--sub); } th:first-child { text-align: left; }
+  thead th { border-bottom: 1px solid var(--line); cursor: help; }
+  td.hot { color: var(--bad); font-weight: 600; }
+  canvas { display: block; width: 100%; }
+</style>
+<div class="bar">
+  <h1>EMG IMU debugger</h1>
+  <label>Time <select id="window"><option value="1">1 s</option><option value="5" selected>5 s</option><option value="10">10 s</option></select></label>
+  <label>Board <select id="board"></select></label>
+  <button id="pause" aria-pressed="false">Pause</button>
+  <button id="record" aria-pressed="false" disabled>Record CSV</button>
+  <span id="folder"></span>
+</div>
+<ul id="advice" aria-live="polite"></ul>
+<div class="scroll"><table id="health"></table></div>
+<canvas id="chart"></canvas>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const COUNTERS = [["packets", "Packets", "Packets that arrived"], ["lost", "Lost", "Sent by the board but never arrived"],
+  ["damaged", "Damaged", "Arrived with a wrong check value and were thrown away"], ["late", "Late", "Samples taken more than 0.4 ms late"],
+  ["skipped", "Skipped", "Sampling times missed because the board was busy for more than 5 ms"],
+  ["dropped", "Dropped", "Frames the board threw away because sending was too slow"], ["unsent", "Unsent", "Packets the board failed to send"]];
+const LANE = 58, LEFT = 150, RIGHT = 80, AXIS = 24, KEEP_MS = 10500;
+let state = null, session = null, layout = "", sensors = [], end = 0, paused = false, hover = null, events = null, drawn = false;
+
+// health table: built once, then only the numbers change
+const cells = {};
+(() => {
+  const head = $("health").createTHead().insertRow(), body = $("health").createTBody();
+  const th = (row, text) => { const e = document.createElement("th"); e.textContent = text; row.append(e); return e; };
+  th(head, "");
+  for (const [, label, help] of COUNTERS) th(head, label).title = help;
+  for (const [kind, label] of [["total", "Since the board started"], ["recent", "Last 5 s"]]) {
+    const row = body.insertRow();
+    th(row, label);
+    for (const [key] of COUNTERS) cells[kind + key] = row.insertCell();
+  }
+})();
+
+function connect(board) {
+  if (events) events.close();
+  session = null;
+  events = new EventSource("/events?board=" + encodeURIComponent(board));
+  events.onmessage = e => receive(JSON.parse(e.data));
+  events.onerror = () => advice(["The viewer program has stopped. Start it again."]);
+}
+
+function advice(list, waiting) {
+  const items = list.length ? list : [waiting || "All good"];
+  const key = JSON.stringify([items, waiting]);
+  if ($("advice").dataset.key === key) return;
+  $("advice").dataset.key = key;
+  $("advice").replaceChildren(...items.map(text => {
+    const li = document.createElement("li");
+    li.className = list.length ? "bad" : waiting ? "" : "good";
+    li.textContent = (list.length ? "⚠ " : waiting ? "" : "✓ ") + text;
+    return li;
+  }));
+}
+
+function receive(s) {
+  state = s;
+  if ($("board").options.length !== s.boards.length) $("board").replaceChildren(...s.boards.map(b => new Option(b, b)));
+  if (!s.board) return advice([], s.message);
+  if (document.activeElement !== $("board")) $("board").value = s.board;
+  advice(s.advice);
+  for (const [key] of COUNTERS) {
+    cells["total" + key].textContent = s.total[key].toLocaleString("en");
+    cells["recent" + key].textContent = s.recent[key].toLocaleString("en");
+    const fine = key === "packets" ? Infinity : key === "late" && s.info ? 50000 / s.info.tick_us : 0;   // a few late samples (1%) are normal
+    cells["recent" + key].className = s.recent[key] > fine ? "hot" : "";
+  }
+  $("record").disabled = false;
+  $("record").setAttribute("aria-pressed", s.recording);
+  $("record").textContent = s.recording ? "Stop recording" : "Record CSV";
+  $("folder").textContent = s.record_error || (s.recording ? s.rows.toLocaleString("en") + " rows to " + s.folder : s.folder ? "Saved: " + s.folder : "");
+  if (!s.info) return;
+  const now = JSON.stringify(s.info.sensors);
+  if (session !== s.session || layout !== now) {
+    session = s.session; layout = now; end = 0;
+    sensors = s.info.sensors.map(x => ({ ...x, t: [], rows: [] }));
+    size();
+  }
+  const ms = s.info.tick_us / 1000;
+  for (const f of s.frames) {
+    const start = f.index * s.info.frame_ticks;
+    f.sensors.forEach(([first, rows], i) => rows.forEach((row, k) => {
+      sensors[i].t.push((start + first + k * sensors[i].every) * ms);
+      sensors[i].rows.push(row);
+    }));
+    if (!paused) end = (start + s.info.frame_ticks) * ms;
+  }
+  if (paused) return;                      // keep what is on screen; the program goes on receiving
+  for (const x of sensors) {
+    let n = 0;
+    while (n < x.t.length && x.t[n] < end - KEEP_MS) n++;
+    if (n) { x.t.splice(0, n); x.rows.splice(0, n); }
+  }
+  draw();
+}
+
+const canvas = $("chart"), g = canvas.getContext("2d");
+function size() {
+  const lanes = sensors.reduce((n, x) => n + x.channels, 0), ratio = devicePixelRatio || 1;
+  const height = lanes * LANE + (lanes ? AXIS : 0);
+  canvas.style.height = height + "px";
+  canvas.width = canvas.clientWidth * ratio;
+  canvas.height = height * ratio;
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+}
+const number = v => v == null ? "–" : Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2);
+
+function draw() {
+  const css = getComputedStyle(document.documentElement), color = n => css.getPropertyValue(n).trim();
+  const ink = color("--ink"), sub = color("--sub"), grid = color("--line"), blue = color("--data");
+  const span = $("window").value * 1000, from = end - span, w = canvas.clientWidth, plot = w - LEFT - RIGHT;
+  const x = t => LEFT + (t - from) / span * plot;
+  g.clearRect(0, 0, w, canvas.clientHeight);
+  g.textBaseline = "middle";
+  let top = 0;
+  const at = hover === null ? null : from + (hover - LEFT) / plot * span;
+  for (const s of sensors) {
+    const gap = s.every * state.info.tick_us / 1000 * 1.5;
+    let a = 0;
+    while (a < s.t.length && s.t[a] < from) a++;
+    let near = s.t.length - 1;             // sample shown at the right: the newest, or the one under the pointer
+    if (at !== null) { near = a; while (near + 1 < s.t.length && s.t[near + 1] <= at) near++; }
+    for (let c = 0; c < s.channels; c++, top += LANE) {
+      let lo = Infinity, hi = -Infinity;
+      for (let i = a; i < s.t.length; i++) { const v = s.rows[i][c]; if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+      g.strokeStyle = grid; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(0, top + LANE - .5); g.lineTo(w, top + LANE - .5); g.stroke();
+      g.textAlign = "left"; g.fillStyle = ink; g.font = "600 13px system-ui, sans-serif";
+      g.fillText(s.name + " " + s.labels[c], 0, top + 18, LEFT - 60);
+      g.fillStyle = sub; g.font = "12px system-ui, sans-serif";
+      g.fillText(s.hz + " Hz", 0, top + 36);
+      if (lo <= hi) {
+        const mid = (lo + hi) / 2, half = Math.max((hi - lo) / 2, Math.abs(mid) * .002, 1e-6), y = v => top + LANE / 2 - (v - mid) / half * (LANE / 2 - 8);
+        g.textAlign = "right";
+        g.fillText(number(hi), LEFT - 8, top + 10); g.fillText(number(lo), LEFT - 8, top + LANE - 11);
+        g.strokeStyle = blue; g.lineWidth = s.hz > 300 ? 1 : 2; g.lineJoin = "round";
+        g.beginPath();
+        let last = null;                   // the line breaks where samples are missing
+        for (let i = a; i < s.t.length && s.t[i] <= end; i++) {
+          const v = s.rows[i][c];
+          if (v === null) { last = null; continue; }
+          if (last === null || s.t[i] - last > gap) g.moveTo(x(s.t[i]), y(v)); else g.lineTo(x(s.t[i]), y(v));
+          last = s.t[i];
+        }
+        g.stroke();
+      }
+      const shown = near >= 0 && near < s.t.length && (at === null || Math.abs(s.t[near] - at) <= gap) ? s.rows[near][c] : null;
+      g.textAlign = "right"; g.fillStyle = ink; g.font = "600 14px system-ui, sans-serif";
+      g.fillText(number(shown), w, top + LANE / 2);
+    }
+  }
+  g.fillStyle = sub; g.font = "12px system-ui, sans-serif"; g.textAlign = "center";
+  const step = span / 5;
+  for (let t = Math.ceil(from / step) * step; t <= end; t += step) if (t >= 0) g.fillText((t / 1000).toFixed(span < 5000 ? 1 : 0) + " s", x(t), top + 14);
+  if (at !== null) {
+    g.strokeStyle = sub; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(hover, 0); g.lineTo(hover, top); g.stroke();
+    g.fillStyle = color("--surface"); g.fillRect(hover - 34, top + 2, 68, AXIS - 2);
+    g.fillStyle = ink; g.fillText((at / 1000).toFixed(3) + " s", hover, top + 14);
+  }
+}
+
+const redraw = () => { if (sensors.length) draw(); };
+canvas.onpointermove = e => { const p = e.offsetX; hover = p >= LEFT && p <= canvas.clientWidth - RIGHT ? p : null; redraw(); };
+canvas.onpointerleave = () => { hover = null; redraw(); };
+addEventListener("resize", () => { size(); redraw(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+$("window").onchange = redraw;
+$("board").onchange = () => connect($("board").value);
+$("pause").onclick = () => { paused = !paused; $("pause").setAttribute("aria-pressed", paused); $("pause").textContent = paused ? "Resume" : "Pause"; };
+$("record").onclick = () => fetch("/record", { method: "POST", body: JSON.stringify({ board: state.board, on: !state.recording }) });
+connect("");
+</script>
+</html>

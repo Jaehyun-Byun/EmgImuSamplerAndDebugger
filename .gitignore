@@ -1,0 +1,8 @@
+secrets.h
+__pycache__/
+*.egg-info/
+dist/
+build/
+.venv/
+recordings/
+uv.lock
