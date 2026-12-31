@@ -13,16 +13,13 @@ Each signal changes at its own speed, so each sensor needs its own sampling rate
 | Sensor | Signal | Rate | Interval |
 |---|---|---|---|
 | EMG | electrical activity of a muscle | 1000 Hz | 1 ms |
-| FSR | pressure | 100 Hz | 10 ms |
 | IMU | acceleration and rotation | 100 Hz | 10 ms |
 
-To use them together, for example to compare muscle activity with the movement at that moment, every sample needs a place on the same timeline. But reading a slow sensor takes time, and if the reads pile up, the next EMG sample is late.
+To use them together, for example to compare muscle activity with the movement at that moment, every sample needs a place on the same timeline. But reading a slow sensor takes time, and if the reads pile up, the next EMG sample is late. This library measures how long each sensor takes to read and spreads the slow ones over different 1 ms ticks, for example:
 
-This library measures how long each sensor takes to read and spreads the slow ones over different 1 ms ticks, for example:
-
-| Tick | 0 | 1 | 2 | 3 to 9 |
-|---|---|---|---|---|
-| Read | EMG, IMU | EMG, FSR 1-2 | EMG, FSR 3-4 | EMG |
+| Tick | 0 | 1 to 9 |
+|---|---|---|
+| Read | EMG, IMU | EMG |
 
 ## What the packets tell you
 
